@@ -1,0 +1,185 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId}
+// Fields:
+//   - id: string (required) - User ID
+//   - email: string (required) - User email
+//   - name: string (required) - User name
+//   - role: string (required, enum: ADMIN, MANAGER, STUDENT, FACULTY)
+//   - canteenId: string (optional) - Assigned canteen for managers
+//   - facultyId: string (optional) - Faculty ID for faculty
+//   - registerNumber: string (optional) - Registration number for students
+//   - department: string (optional) - Department
+//
+// Collection: canteens
+// Document ID: {canteenId}
+// Fields:
+//   - id: string (required)
+//   - name: string (required)
+//   - location: string (required)
+//   - image: string (required)
+//   - managerId: string (optional)
+//
+// Collection: foodItems
+// Document ID: {itemId}
+// Fields:
+//   - id: string (required)
+//   - canteenId: string (required)
+//   - name: string (required)
+//   - price: number (required)
+//   - category: string (required)
+//   - availability: bool (required)
+//   - stock: int (required)
+//   - image: string (required)
+//
+// Collection: orders
+// Document ID: {orderId}
+// Fields:
+//   - id: string (required)
+//   - userId: string (required)
+//   - canteenId: string (required)
+//   - items: list (required)
+//   - totalPrice: number (required)
+//   - status: string (required, enum: PENDING, PREPARING, READY, COMPLETED, CANCELLED)
+//   - type: string (required, enum: EAT, PARCEL)
+//   - paymentMethod: string (required, enum: CARD, CASH)
+//   - tokenId: string (optional)
+//   - createdAt: string (required)
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN' ||
+          (request.auth.token.email == "emergencyroute2026@gmail.com" && request.auth.token.email_verified == true));
+    }
+    
+    function isManager() {
+      return isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'MANAGER';
+    }
+    
+    function isCanteenManager(canteenId) {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'MANAGER' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canteenId == canteenId;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['id', 'email', 'name', 'role']) &&
+             data.id is string &&
+             data.email is string && isValidEmail(data.email) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.role in ['ADMIN', 'MANAGER', 'STUDENT', 'FACULTY'];
+    }
+
+    function isValidCanteen(data) {
+      return hasRequiredFields(['id', 'name', 'location', 'image']) &&
+             data.id is string &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.location is string && data.location.size() > 0 && data.location.size() < 200 &&
+             data.image is string;
+    }
+
+    function isValidFoodItem(data) {
+      return hasRequiredFields(['id', 'canteenId', 'name', 'price', 'category', 'availability', 'stock', 'image']) &&
+             data.id is string &&
+             data.canteenId is string &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.price is number && data.price >= 0 &&
+             data.category is string &&
+             data.availability is bool &&
+             data.stock is int && data.stock >= 0 &&
+             data.image is string;
+    }
+
+    function isValidOrder(data) {
+      return hasRequiredFields(['id', 'userId', 'canteenId', 'items', 'totalPrice', 'status', 'type', 'paymentMethod', 'createdAt']) &&
+             data.id is string &&
+             data.userId is string &&
+             data.canteenId is string &&
+             data.items is list &&
+             data.totalPrice is number && data.totalPrice >= 0 &&
+             data.status in ['PENDING', 'PREPARING', 'READY', 'COMPLETED', 'CANCELLED'] &&
+             data.type in ['EAT', 'PARCEL'] &&
+             data.paymentMethod in ['CARD', 'CASH'] &&
+             data.createdAt is string;
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAuthenticated() && isValidUser(request.resource.data) && (isOwner(userId) || isAdmin());
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && (isOwner(userId) || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /canteens/{canteenId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidCanteen(request.resource.data);
+      allow update: if (isAdmin() || isCanteenManager(canteenId)) && isValidCanteen(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /foodItems/{itemId} {
+      allow read: if isAuthenticated();
+      allow create: if (isAdmin() || isCanteenManager(request.resource.data.canteenId)) && isValidFoodItem(request.resource.data);
+      allow update: if (isAdmin() || isCanteenManager(resource.data.canteenId)) && isValidFoodItem(request.resource.data);
+      allow delete: if (isAdmin() || isCanteenManager(resource.data.canteenId));
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() || 
+        isManager() ||
+        isOwner(resource.data.userId)
+      );
+      allow create: if isAuthenticated() && isValidOrder(request.resource.data) && isOwner(request.resource.data.userId);
+      allow update: if isAuthenticated() && isValidOrder(request.resource.data) && 
+                    (isOwner(resource.data.userId) || isCanteenManager(resource.data.canteenId) || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
